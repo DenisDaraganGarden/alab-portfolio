@@ -50,6 +50,15 @@ export const createContactSubmissionController = ({
 } = {}) => {
     let status = SUBMISSION_STATUS.IDLE;
     let inFlight = null;
+    // Only a technical ID is kept across reloads. Form contents stay in the form.
+    const storageKey = 'alab_form_attempt_v1';
+    let attemptId;
+    try { attemptId = globalThis.sessionStorage?.getItem(storageKey); } catch { /* storage disabled */ }
+    const rememberAttempt = () => {
+        if (!attemptId) attemptId = `${Date.now()}.${globalThis.crypto.randomUUID()}`;
+        try { globalThis.sessionStorage?.setItem(storageKey, attemptId); } catch { /* memory fallback */ }
+        return attemptId;
+    };
 
     const setStatus = (nextStatus) => {
         status = nextStatus;
@@ -65,7 +74,7 @@ export const createContactSubmissionController = ({
             response = await fetchImpl(endpoint, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(payload)
+                body: JSON.stringify({ ...payload, attemptId: rememberAttempt() })
             });
         } catch {
             return failure('NETWORK_ERROR');
@@ -86,6 +95,9 @@ export const createContactSubmissionController = ({
             && body.ok === true
             && body.accepted === true
         ) {
+            // Keep the accepted ID until the next deliberate submission from the cleared form.
+            attemptId = null;
+            try { globalThis.sessionStorage?.removeItem(storageKey); } catch { /* storage disabled */ }
             return {
                 status: SUBMISSION_STATUS.SUCCESS,
                 accepted: true,
@@ -95,6 +107,10 @@ export const createContactSubmissionController = ({
 
         if (body?.code === 'DELIVERY_FAILED' && body.accepted === false) {
             return failure('DELIVERY_FAILED', body.retryable === true);
+        }
+
+        if (['RATE_LIMITED', 'PROTECTION_UNAVAILABLE', 'DELIVERY_UNCERTAIN', 'INVALID_ATTEMPT_ID', 'IDEMPOTENCY_CONFLICT'].includes(body?.code)) {
+            return failure(body.code, body.retryable === true);
         }
 
         return failure(response.ok ? 'MALFORMED_RESPONSE' : 'HTTP_ERROR');

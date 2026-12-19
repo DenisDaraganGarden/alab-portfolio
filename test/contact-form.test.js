@@ -35,6 +35,47 @@ const payload = Object.freeze({
 
 const response = (body, ok = true) => ({ ok, json: async () => body });
 
+test('network retry and recreated controller reuse technical ID; no fields persisted', async () => {
+    const records = new Map();
+    globalThis.sessionStorage = { getItem: (key) => records.get(key), setItem: (key, value) => records.set(key, value), removeItem: (key) => records.delete(key) };
+    const requests = [];
+    const fetchImpl = async (_, options) => { requests.push(JSON.parse(options.body)); throw new Error('network'); };
+    const first = createContactSubmissionController({ endpoint: 'https://function.example.test', fetchImpl });
+    await first.submit(payload);
+    await first.submit(payload);
+    await createContactSubmissionController({ endpoint: 'https://function.example.test', fetchImpl }).submit(payload);
+    assert.equal(requests.length, 3);
+    assert.equal(new Set(requests.map((request) => request.attemptId)).size, 1);
+    assert.doesNotMatch(JSON.stringify([...records]), /person@example|Иван|message|phone/);
+    delete globalThis.sessionStorage;
+});
+
+test('uncertain response is non-retryable, retained ID still permits safe status replay', async () => {
+    const ids = [];
+    const controller = createContactSubmissionController({ endpoint: 'https://function.example.test', fetchImpl: async (_, options) => {
+        ids.push(JSON.parse(options.body).attemptId);
+        return response({ code: 'DELIVERY_UNCERTAIN', retryable: false }, false);
+    } });
+    const result = await controller.submit(payload);
+    assert.equal(result.retryable, false);
+    assert.equal(ids.length, 1);
+    await controller.submit(payload);
+    assert.equal(ids[0], ids[1]);
+});
+
+test('429/YDB failure keep payload and attempt ID, confirmed success clears ID', async () => {
+    const before = JSON.stringify(payload); const requests = []; let count = 0;
+    const controller = createContactSubmissionController({ endpoint: 'https://function.example.test', fetchImpl: async (_, options) => {
+        requests.push(JSON.parse(options.body)); count++;
+        return count < 3 ? response({ code: count === 1 ? 'RATE_LIMITED' : 'PROTECTION_UNAVAILABLE', retryable: true }, false)
+            : response({ ok: true, accepted: true });
+    } });
+    await controller.submit(payload); await controller.submit(payload); await controller.submit(payload); await controller.submit(payload);
+    assert.equal(requests[0].attemptId, requests[2].attemptId);
+    assert.notEqual(requests[2].attemptId, requests[3].attemptId);
+    assert.equal(JSON.stringify(payload), before);
+});
+
 const createStorage = (initial = {}) => {
     const values = new Map(Object.entries(initial));
     return {

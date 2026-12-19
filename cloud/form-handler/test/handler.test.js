@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
+const { randomUUID } = require('node:crypto');
 
 const { createHandler } = require('../index');
 const {
@@ -15,7 +16,7 @@ const {
   loadConfig,
 } = require('../lib/config');
 const { buildPlainText, sendEmail } = require('../lib/email');
-const { sendTelegram } = require('../lib/telegram');
+const { getTelegramDiagnostic, sendTelegram } = require('../lib/telegram');
 
 const ORIGIN = 'https://alabspace.com';
 const FIXED_DATE = new Date('2026-10-04T12:34:56.000Z');
@@ -23,6 +24,7 @@ const FIXED_DATE = new Date('2026-10-04T12:34:56.000Z');
 function validPayload(overrides = {}) {
   return {
     name: 'Иван',
+    attemptId: `${FIXED_DATE.getTime()}.${randomUUID()}`,
     email: 'person@example.test',
     phone: '+7 000 000-00-00',
     messenger: '@person',
@@ -80,6 +82,8 @@ function harness(overrides = {}) {
   const logs = [];
   const calls = { email: [], telegram: [] };
   const handler = createHandler({
+    protectionConfig: () => ({ secret: 'test-secret-technical-only-32-characters' }),
+    protection: { claim: async () => ({ status: 'claimed' }), finish: async () => {} },
     loadConfig: () => testConfig(),
     now: () => FIXED_DATE,
     logger: { info: (line) => logs.push(line) },
@@ -397,15 +401,14 @@ test('ошибка Nodemailer пробрасывается в email-first орк
   );
 });
 
-test('SMTP fail возвращает retryable DELIVERY_FAILED', async () => {
+test('SMTP fail возвращает неопределённый результат без автоповтора', async () => {
   const { handler } = harness({ sendEmail: async () => { throw new Error('sensitive smtp details'); } });
   const response = await handler(eventFor());
   assert.equal(response.statusCode, 503);
   assert.deepEqual(parsedBody(response), {
     ok: false,
-    accepted: false,
-    code: 'DELIVERY_FAILED',
-    retryable: true,
+    code: 'DELIVERY_UNCERTAIN',
+    retryable: false,
   });
   assert.doesNotMatch(response.body, /sensitive smtp details/);
 });
@@ -445,9 +448,8 @@ test('SMTP timeout/error возвращает 503 и не вызывает Teleg
   assert.equal(response.statusCode, 503);
   assert.deepEqual(parsedBody(response), {
     ok: false,
-    accepted: false,
-    code: 'DELIVERY_FAILED',
-    retryable: true,
+    code: 'DELIVERY_UNCERTAIN',
+    retryable: false,
   });
   assert.equal(telegramCalls, 0);
   assert.doesNotMatch(response.body, /private@example|ETIMEDOUT|socket timeout/);
@@ -656,20 +658,31 @@ test('несовместимый SMTP config завершает request до о�
   assert.equal(emailCalls, 0);
 });
 
-function telegramHttpResponse({ httpOk = true, body = '{"ok":true}' } = {}) {
+function telegramHttpResponse({ httpOk = true, status = 200, body = '{"ok":true}' } = {}) {
   return {
     ok: httpOk,
+    status,
     text: async () => body,
   };
 }
 
-test('Telegram HTTP non-2xx считается failure', async () => {
-  await assert.rejects(sendTelegram({
-    config: testConfig(),
-    requestId: 'request-telegram-non2xx',
-    fetchImpl: async () => telegramHttpResponse({ httpOk: false, body: '{"ok":false}' }),
-  }), /TELEGRAM_DELIVERY_ERROR/);
-});
+for (const [status, reason] of [
+  [400, 'http_bad_request'],
+  [401, 'http_unauthorized'],
+  [403, 'http_forbidden'],
+  [500, 'http_error'],
+]) {
+  test(`Telegram HTTP ${status} получает безопасную диагностическую категорию`, async () => {
+    await assert.rejects(sendTelegram({
+      config: testConfig(),
+      requestId: 'request-telegram-non2xx',
+      fetchImpl: async () => telegramHttpResponse({ httpOk: false, status, body: '{"ok":false}' }),
+    }), (error) => {
+      assert.deepEqual(getTelegramDiagnostic(error), { reason, httpStatus: status });
+      return true;
+    });
+  });
+}
 
 test('Telegram timeout считается failure', async () => {
   const config = testConfig();
@@ -681,7 +694,11 @@ test('Telegram timeout считается failure', async () => {
       void resolve;
       options.signal.addEventListener('abort', () => reject(new Error('aborted private data')));
     }),
-  }), /aborted private data/);
+  }), (error) => {
+    assert.deepEqual(getTelegramDiagnostic(error), { reason: 'timeout' });
+    assert.doesNotMatch(error.message, /private data/);
+    return true;
+  });
 });
 
 test('Telegram network error считается failure', async () => {
@@ -689,7 +706,11 @@ test('Telegram network error считается failure', async () => {
     config: testConfig(),
     requestId: 'request-telegram-network',
     fetchImpl: async () => { throw new Error('network private details'); },
-  }), /network private details/);
+  }), (error) => {
+    assert.deepEqual(getTelegramDiagnostic(error), { reason: 'network_error' });
+    assert.doesNotMatch(error.message, /private details/);
+    return true;
+  });
 });
 
 for (const [label, body] of [
@@ -727,6 +748,18 @@ test('Telegram failure после email не раскрывает PII и не о
   assert.deepEqual(parsedBody(response), { ok: true, accepted: true, telegramNotified: false });
   assert.doesNotMatch(response.body, /private\.person|token-secret|Telegram rejected/);
   assert.doesNotMatch(logs.join('\n'), /private\.person|token-secret|Telegram rejected/);
+  assert.match(logs.join('\n'), /unknown_error/);
+});
+
+test('отсутствующие Telegram settings различаются без вывода значений', async () => {
+  const config = testConfig();
+  config.telegram.botToken = '';
+  const { handler, logs } = harness({ loadConfig: () => config, sendTelegram });
+  const response = await handler(eventFor());
+  assert.equal(parsedBody(response).telegramNotified, false);
+  assert.match(logs.join('\n'), /configuration_missing/);
+  assert.match(logs.join('\n'), /bot_token/);
+  assert.doesNotMatch(logs.join('\n'), /placeholder-chat/);
 });
 
 test('SMTP failure log не содержит PII, secrets или exception details', async () => {

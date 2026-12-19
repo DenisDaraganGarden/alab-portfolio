@@ -48,29 +48,24 @@ DNS-записи для подрядчика (подтверждения, DKIM �
   `yandex-verification` в `<head>` `index.html`. Старый тег после этого можно удалить.
 - **Google Search Console** — ресурс «Префикс URL» `https://alabspace.com/`, подтверждение
   «Тег HTML» в `<head>` `index.html`. Старое подтверждение уже снято.
-- **Яндекс.Метрика** — frontend содержит consent-gated загрузку счётчика `108408263`, но
-  текущая production-сборка принудительно оставляет `VITE_YANDEX_METRIKA_ENABLED=false`.
-  Локально подготовлены цели `form_success`, `telegram_click`, `phone_click`, `email_click`,
-  `external_link_click`; включение счётчика и создание целей выполняются отдельным этапом.
+- **Яндекс.Метрика** — frontend содержит consent-gated загрузку счётчика `108408263`;
+  релиз сохраняет `VITE_YANDEX_METRIKA_ENABLED=true`.
+  Локально подготовлены цели `form_success`, `telegram_click`, `external_click`; существующие
+  автоматические цели для телефона, email, мессенджеров и форм не дублируются. Отдельная
+  `form_success` фиксирует только принятую сервером заявку. Код счётчика и целей в этом релизе не меняется.
 - **Yandex Cloud** для обработчика формы — на Яндекс ID студии; подрядчику роль `admin`
   на отдельный каталог. Форма укладывается в бесплатный лимит Cloud Functions.
 
 ## Текущий статус формы
 
-- Основное русскоязычное написание бренда подтверждено: «алаб».
-- Локальный backend готов и проверен: `86 PASS / 0 FAIL`.
-- Frontend contact-form/consent suite проверен: `13 PASS / 0 FAIL`.
-- Frontend больше не показывает fake success: успешное состояние возможно только после
-  ответа backend с `accepted: true`.
-- GitHub Actions в текущем релизе принудительно задаёт `VITE_FORM_DELIVERY_ENABLED=false` и
-  `VITE_YANDEX_METRIKA_ENABLED=false`; endpoint в production-сборку не передаётся.
-- Production deployment pending: нужны Yandex Cloud, реальные SMTP/Telegram credentials,
-  production Function URL и отдельное включение `VITE_FORM_DELIVERY_ENABLED=true`.
-- Подтверждённые поля `messenger` / `industry` входят в подготовленный backend payload и email,
-  но не передаются с опубликованного сайта до штатного запуска backend.
-- Юридические тексты и серверная редакция согласия обновлены на `12.10.2026`.
-- Собственный сбор статистики в редакторе на боевом сайте не работает: фронтенд шлёт события
-  в `/api/analytics/collect`, а GitHub Pages — статика. Рабочая аналитика — только Метрика.
+Релиз email-only подготовлен, публикация ожидает согласования. SMTP, повтор одного
+attemptId без дубля и записи form_guard подтверждены оператором. Telegram отключён.
+Frontend и backend: 128/128 локальных тестов PASS. Production-параметры и порядок
+публикации: [form-ydb-delivery.md](form-ydb-delivery.md).
+Существующие юридические тексты, согласие и код Метрики сохранены.
+После публикации проверить три синтетические заявки и цель `form_success`.
+Нагрузочная проверка лимитов на реальной YDB и фактическое удаление по TTL
+ещё не подтверждены.
 
 ## Резервное восстановление
 

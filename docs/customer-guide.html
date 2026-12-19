@@ -679,11 +679,12 @@
           <strong>“Опубликован”</strong>. Черновики можно готовить спокойно, не показывая их посетителям.
         </div>
         <div class="note">
-          Локальная готовность на 12 октября 2026 года: backend формы — 86 PASS / 0 FAIL,
-          frontend contact-form/consent suite — 13 PASS / 0 FAIL. Frontend не имитирует успешную отправку;
-          текущая production-сборка принудительно оставляет <code>VITE_FORM_DELIVERY_ENABLED=false</code>
-          и <code>VITE_YANDEX_METRIKA_ENABLED=false</code>. Deployment, реальные SMTP/Telegram,
-          включение Метрики и production smoke test остаются pending. GitHub transfer и ownership бота не подтверждены.
+          Релиз формы email-only подготовлен: 128 локальных тестов пройдены.
+          По подтверждению оператора SMTP работает, повтор attemptId не создал дубль,
+          записи YDB проверены. Telegram отключён. Публикация ожидает согласования;
+          затем проверяются три заявки с сайта и цель <code>form_success</code>.
+          Нагрузочная проверка лимитов реальной YDB и фактическое удаление по TTL
+          ещё не подтверждены. Подробности — в <code>docs/form-ydb-delivery.md</code>.
         </div>
       </section>
 

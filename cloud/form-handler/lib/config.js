@@ -84,6 +84,7 @@ function loadConfig(env = process.env) {
       subject: MAIL_SUBJECT,
     },
     telegram: {
+      enabled: false,
       botToken: env.TELEGRAM_BOT_TOKEN || '',
       chatId: env.TELEGRAM_CHAT_ID || '',
       timeoutMs: 5000,

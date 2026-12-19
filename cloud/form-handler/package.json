@@ -12,6 +12,8 @@
     "test": "node --test"
   },
   "dependencies": {
-    "nodemailer": "^7.0.10"
+    "@yandex-cloud/nodejs-sdk": "2.9.3",
+    "nodemailer": "^7.0.10",
+    "ydb-sdk": "5.11.1"
   }
 }

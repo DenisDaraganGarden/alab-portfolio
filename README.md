@@ -5,17 +5,21 @@
 Живой сайт: **https://alabspace.com**. Всё, что попадает в ветку `main`, автоматически
 собирается и выкладывается на сайт (GitHub Actions → GitHub Pages), обычно за 1–2 минуты.
 
-## Статус локальной интеграции формы
+## Релиз формы email-only — 19.12.2026
 
-- Основное русскоязычное написание бренда подтверждено: «алаб».
-- Backend формы локально готов: `86 PASS / 0 FAIL`.
-- Frontend contact-form/consent suite проверен: `13 PASS / 0 FAIL`.
-- Frontend использует состояния `idle / sending / success / failure` и не имитирует успех.
-- URL обработчика используется только при одновременных `VITE_FORM_DELIVERY_ENABLED=true` и заполненном `VITE_FORM_ENDPOINT`; текущая production-сборка принудительно оставляет доставку выключенной, поэтому введённые данные не отправляются и не очищаются.
-- Поля `messenger` и `industry` подтверждены Заказчиком, входят в подготовленный payload и полный email будущей заявки.
-- Текст согласия и серверные доказательства используют редакцию `12.10.2026`.
-- Код целей и consent-gated загрузки счётчика `108408263` сохранён, но текущая production-сборка принудительно задаёт `VITE_YANDEX_METRIKA_ENABLED=false`.
-- Deployment Yandex Cloud, реальные SMTP/Telegram и production smoke test не выполнялись.
+Frontend передаёт заявки в Yandex Cloud Function; YDB хранит технические статусы
+и ограничивает отправки. Telegram отключён. По подтверждению оператора: SMTP вернул
+HTTP 200, письмо получено; повтор с тем же attemptId не создал дубль, записи
+`form_guard` проверены. Локально: 128/128 тестов PASS.
+
+Production: `VITE_FORM_DELIVERY_ENABLED=true`, `VITE_YANDEX_METRIKA_ENABLED=true`,
+`VITE_FORM_ENDPOINT=https://functions.yandexcloud.net/d4eku6iem1f7h2to8cpv`.
+Существующие правила согласия и цель `form_success` сохранены.
+Публикация ожидает согласования email-only; после неё — три синтетические заявки
+с сайта и проверка `form_success`. Нагрузочная проверка лимитов на реальной YDB
+и фактическое удаление записей по TTL ещё не подтверждены.
+
+Порядок выпуска и ограничения: [docs/form-ydb-delivery.md](docs/form-ydb-delivery.md).
 
 Контент меняется не в коде, а в локальном редакторе (CMS). Как им пользоваться —
 подробная инструкция в [docs/customer-guide.html](docs/customer-guide.html)

@@ -28,7 +28,8 @@ jobs:
 
       - name: Build
         env:
-          VITE_FORM_DELIVERY_ENABLED: 'false'
+          VITE_FORM_ENDPOINT: 'https://functions.yandexcloud.net/d4eku6iem1f7h2to8cpv'
+          VITE_FORM_DELIVERY_ENABLED: 'true'
           VITE_YANDEX_METRIKA_ENABLED: 'true'
         run: npm run build
 

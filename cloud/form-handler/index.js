@@ -1,4 +1,5 @@
 'use strict';
+const { createHmac } = require('node:crypto');
 
 const { loadConfig } = require('./lib/config');
 const { createConsentEvidence } = require('./lib/consent');
@@ -7,6 +8,8 @@ const email = require('./lib/email');
 const { emptyResponse, jsonResponse } = require('./lib/response');
 const telegram = require('./lib/telegram');
 const { RequestError, decodeBody, validatePayload } = require('./lib/validation');
+const { createProtection, protectionConfig, validateAttempt, ipHash, guardDeadline } = require('./lib/protection');
+const { getStore } = require('./lib/ydb-store');
 
 function safeRequestId(event) {
   const value = event.requestContext?.requestId;
@@ -65,8 +68,14 @@ function createHandler(dependencies = {}) {
     }
 
     let fields;
+    let attemptId;
     try {
-      fields = validatePayload(decodeBody(event));
+      const payload = decodeBody(event);
+      attemptId = payload?.attemptId;
+      const { attemptId: ignored, ...formPayload } = payload || {};
+      void ignored;
+      fields = validatePayload(formPayload);
+      if (!validateAttempt(attemptId, now().getTime())) throw new RequestError('INVALID_ATTEMPT_ID', 400);
     } catch (error) {
       const knownError = error instanceof RequestError;
       log({ requestId, status: 'request_rejected', durationMs: Date.now() - startedAt });
@@ -78,10 +87,27 @@ function createHandler(dependencies = {}) {
     }
 
     const evidence = createConsentEvidence(event, now);
+    let protection;
+    try {
+      const guardConfig = (dependencies.protectionConfig || protectionConfig)();
+      protection = dependencies.protection || createProtection(await guardDeadline(getStore(guardConfig)), guardConfig);
+      const digest = createHmac('sha256', guardConfig.secret).update(JSON.stringify(fields)).digest('hex');
+      const claim = await guardDeadline(protection.claim({ id: attemptId, ip: ipHash(event, guardConfig.secret), time: now().getTime(), digest }));
+      if (claim.status === 'accepted') return jsonResponse(200, { ok: true, accepted: true, telegramNotified: false }, headers);
+      if (claim.status === 'limited') return jsonResponse(429, { ok: false, code: 'RATE_LIMITED', retryable: true },
+        { ...headers, 'Retry-After': String(claim.retryAfter) });
+      if (claim.status === 'conflict') return jsonResponse(409, { ok: false, code: 'IDEMPOTENCY_CONFLICT', retryable: false }, headers);
+      if (claim.status !== 'claimed') return jsonResponse(409,
+        { ok: false, code: 'DELIVERY_UNCERTAIN', retryable: false }, headers);
+    } catch {
+      log({ requestId, status: 'protection_unavailable', durationMs: Date.now() - startedAt });
+      return jsonResponse(503, { ok: false, code: 'PROTECTION_UNAVAILABLE', retryable: true }, headers);
+    }
 
     try {
       await sendEmail({ fields, evidence, config });
     } catch {
+      await guardDeadline(protection.finish(attemptId, 'uncertain', now().getTime())).catch(() => {});
       log({
         requestId,
         status: 'delivery_failed',
@@ -91,16 +117,37 @@ function createHandler(dependencies = {}) {
       });
       return jsonResponse(
         503,
-        { ok: false, accepted: false, code: 'DELIVERY_FAILED', retryable: true },
+        { ok: false, code: 'DELIVERY_UNCERTAIN', retryable: false },
         headers,
       );
     }
 
-    let telegramNotified = false;
     try {
-      telegramNotified = await sendTelegram({ config, requestId });
+      await guardDeadline(protection.finish(attemptId, 'accepted', now().getTime()));
     } catch {
+      log({ requestId, status: 'confirmation_unavailable', durationMs: Date.now() - startedAt });
+      return jsonResponse(503, { ok: false, code: 'DELIVERY_UNCERTAIN', retryable: false }, headers);
+    }
+
+    let telegramNotified = false;
+    let telegramDiagnostic;
+    try {
+      telegramNotified = config.telegram.enabled === false ? false : await sendTelegram({ config, requestId }) === true;
+      if (!telegramNotified) {
+        const tokenMissing = !config.telegram.botToken;
+        const chatIdMissing = !config.telegram.chatId;
+        telegramDiagnostic = tokenMissing || chatIdMissing
+          ? {
+              reason: 'configuration_missing',
+              missing: tokenMissing && chatIdMissing
+                ? 'bot_token_and_chat_id'
+                : tokenMissing ? 'bot_token' : 'chat_id',
+            }
+          : { reason: 'unknown_error' };
+      }
+    } catch (error) {
       telegramNotified = false;
+      telegramDiagnostic = telegram.getTelegramDiagnostic(error);
     }
 
     log({
@@ -108,6 +155,7 @@ function createHandler(dependencies = {}) {
       status: 'accepted',
       email: 'success',
       telegram: telegramNotified ? 'success' : 'failed_or_disabled',
+      ...(telegramDiagnostic ? { telegramDiagnostic } : {}),
       durationMs: Date.now() - startedAt,
     });
     return jsonResponse(200, { ok: true, accepted: true, telegramNotified }, headers);
